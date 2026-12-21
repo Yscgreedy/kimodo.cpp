@@ -2,6 +2,7 @@
 // public C++ model API, so the demo exercises the same text route as embedders.
 #include <kimodo/kimodo.hpp>
 
+#include <bit>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +20,22 @@ void write_f32(const std::filesystem::path &path, const std::vector<float> &valu
     out.write(reinterpret_cast<const char *>(values.data()),
               static_cast<std::streamsize>(values.size() * sizeof(float)));
     if (!out) throw std::runtime_error("cannot write " + path.string());
+}
+
+std::array<float, kimodo::embedding_width> read_embedding(const std::filesystem::path &path) {
+    static_assert(sizeof(float) == 4);
+    std::array<float, kimodo::embedding_width> embedding{};
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!input || input.tellg() != static_cast<std::streamoff>(sizeof(embedding)))
+        throw std::runtime_error("expected exactly 4096 little-endian F32 values in " + path.string());
+    input.seekg(0);
+    if (!input.read(reinterpret_cast<char *>(embedding.data()), sizeof(embedding)))
+        throw std::runtime_error("could not read embedding: " + path.string());
+    if constexpr (std::endian::native == std::endian::big) {
+        for (auto &value : embedding)
+            value = std::bit_cast<float>(std::byteswap(std::bit_cast<std::uint32_t>(value)));
+    }
+    return embedding;
 }
 
 void write_motion(const std::filesystem::path &output, const kimodo::motion_data &motion) {
@@ -93,18 +110,24 @@ int main(int argc, char **argv) try {
     }
     if (argc != 8) {
         std::cerr << "usage: " << argv[0] << " MOTION.gguf TEXT_BUNDLE PROMPT.txt FRAMES STEPS SEED OUTPUT_DIR\n"
+                  << "   or: " << argv[0] << " MOTION.gguf --embedding EMBEDDING.f32 FRAMES STEPS SEED OUTPUT_DIR\n"
                   << "   or: " << argv[0] << " MOTION.gguf TEXT_BUNDLE --sequence TRANSITION STEPS SEED OUTPUT_DIR FRAME PROMPT.txt [FRAME PROMPT.txt ...]\n";
         return 2;
     }
-    std::ifstream prompt_file(argv[3]);
-    const std::string prompt{std::istreambuf_iterator<char>(prompt_file), {}};
-    if (!prompt_file && prompt.empty()) throw std::runtime_error("cannot read prompt");
+    const bool from_embedding = std::string_view(argv[2]) == "--embedding";
     const auto frames = static_cast<unsigned>(std::stoul(argv[4]));
     const auto steps = static_cast<unsigned>(std::stoul(argv[5]));
     const auto seed = static_cast<std::uint64_t>(std::stoull(argv[6]));
-    auto model = kimodo::model::load(argv[1], argv[2]);
+    auto model = kimodo::model::load(argv[1], from_embedding ? "" : argv[2]);
     if (!model) throw std::runtime_error(model.error());
-    auto motion = (*model)->generate_text(prompt, frames, steps, seed, 2.F, 2.F);
+    auto motion = [&] {
+        if (from_embedding)
+            return (*model)->generate_embedding(read_embedding(argv[3]), frames, steps, seed, 2.F, 2.F);
+        std::ifstream prompt_file(argv[3]);
+        const std::string prompt{std::istreambuf_iterator<char>(prompt_file), {}};
+        if (!prompt_file && prompt.empty()) throw std::runtime_error("cannot read prompt");
+        return (*model)->generate_text(prompt, frames, steps, seed, 2.F, 2.F);
+    }();
     if (!motion) throw std::runtime_error(motion.error());
     write_motion(argv[7], *motion);
     std::cout << "generated " << motion->frames << " frames with " << motion->joints << " joints\n";

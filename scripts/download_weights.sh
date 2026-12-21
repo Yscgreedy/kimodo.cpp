@@ -24,10 +24,13 @@ done
 [ -n "$output" ] || usage
 command -v hf >/dev/null || { echo "hf not found; enter the Nix shell first" >&2; exit 1; }
 
-# The model is gated.  `hf auth login` stores the token in the caller's normal
-# HF config; an HF_TOKEN environment variable is also honoured by the client.
-if [ -z "${HF_TOKEN:-}" ] && ! hf auth whoami >/dev/null 2>&1; then
-  echo "No Hugging Face login found. Accept the model licences, then run: hf auth login" >&2
+if [ "${#models[@]}" -eq 0 ]; then models=(smplx-rp-v1); fi
+needs_login=$with_text
+for model in "${models[@]}"; do
+  if [ "$model" = smplx-rp-v1 ]; then needs_login=1; fi
+done
+if [ "$needs_login" -eq 1 ] && [ -z "${HF_TOKEN:-}" ] && ! hf auth whoami >/dev/null 2>&1; then
+  echo "Gated weights selected. Accept the model licences, then run: hf auth login" >&2
   exit 1
 fi
 
@@ -54,10 +57,10 @@ download() {
   printf '%s  %s\n' "$sha" "$repo" > "$target/REVISION"
 }
 
-if [ "${#models[@]}" -eq 0 ]; then models=(smplx-rp-v1); fi
 for model in "${models[@]}"; do
   case "$model" in
     smplx-rp-v1) repo=nvidia/Kimodo-SMPLX-RP-v1; folder=Kimodo-SMPLX-RP-v1 ;;
+    soma-rp-v1.2) repo=nvidia/Kimodo-SOMA-RP-v1.2; folder=Kimodo-SOMA-RP-v1.2 ;;
     soma-rp-v1.1) repo=nvidia/Kimodo-SOMA-RP-v1.1; folder=Kimodo-SOMA-RP-v1.1 ;;
     soma-seed-v1.1) repo=nvidia/Kimodo-SOMA-SEED-v1.1; folder=Kimodo-SOMA-SEED-v1.1 ;;
     g1-rp-v1) repo=nvidia/Kimodo-G1-RP-v1; folder=Kimodo-G1-RP-v1 ;;

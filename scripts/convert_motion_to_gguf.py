@@ -22,7 +22,13 @@ GGUF_MAGIC, GGUF_VERSION, GGML_TYPE_F32 = 0x46554747, 3, 0
 TYPE_UINT64, TYPE_STRING, TYPE_FLOAT32 = 10, 8, 6
 TYPE_UINT32 = 4
 
+SOMA_RP_V12 = "nvidia/Kimodo-SOMA-RP-v1.2"
+SOMA_RP_V12_REVISION = "0e3c89024d896064b6851201373f7834784a386b"
+
+SOMA_RP_V12_MANIFEST = Path(__file__).with_name("manifests") / "soma-rp-v1.2.sha256"
+
 MODEL_SPECS = {
+    SOMA_RP_V12: ("soma30", "SOMASkeleton30", 30, True, "nvidia-open-model-license"),
     "nvidia/Kimodo-SMPLX-RP-v1": ("smplx22", "SMPLXSkeleton22", 22, False,
         "nvidia-internal-scientific-research-and-development-model-license"),
     "nvidia/Kimodo-SOMA-RP-v1.1": ("soma30", "SOMASkeleton30", 30, True, "nvidia-open-model-license"),
@@ -61,6 +67,20 @@ def sha256(path: Path) -> str:
     with path.open("rb") as f:
         for part in iter(lambda: f.read(1024 * 1024), b""): h.update(part)
     return h.hexdigest()
+
+def source_digest(root: Path, model_id: str, revision: str) -> str:
+    if model_id != SOMA_RP_V12:
+        return sha256(root / "model.safetensors")
+    if revision != SOMA_RP_V12_REVISION:
+        raise ValueError(f"expected {SOMA_RP_V12} revision {SOMA_RP_V12_REVISION}")
+    digests = {}
+    for line in SOMA_RP_V12_MANIFEST.read_text(encoding="ascii").splitlines():
+        expected, name = line.split(maxsplit=1)
+        actual = sha256(root / name)
+        if actual != expected:
+            raise ValueError(f"{model_id}: source digest mismatch for {name}")
+        digests[name] = actual
+    return digests["model.safetensors"]
 
 def string(value: str) -> bytes:
     encoded = value.encode("utf-8")
@@ -225,7 +245,7 @@ def main() -> None:
         metadata_string("kimodo.license", license_name),
         metadata_uint("kimodo.commercial_use", int(commercial)),
         metadata_string("kimodo.source_revision", revision),
-        metadata_string("kimodo.source_sha256", sha256(ckpt)),
+        metadata_string("kimodo.source_sha256", source_digest(root, model_id, revision)),
         metadata_uint("kimodo.text_embedding_width", 4096),
         metadata_uint("kimodo.motion_dim", motion_dim),
         metadata_uint("kimodo.global_root_dim", 5),

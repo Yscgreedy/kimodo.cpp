@@ -8,12 +8,12 @@ GGML/C++ implementation of NVIDIA's Kimodo text-to-motion model.
 
 ## Status
 
-The five released Kimodo motion checkpoints accept either a UTF-8 prompt or a
+The supported Kimodo motion checkpoints accept either a UTF-8 prompt or a
 precomputed LLM2Vec embedding and generate local rotations plus root
 translations on CPU or Vulkan:
 
 - SMPL-X RP v1: 22 joints
-- SOMA RP/SEED v1.1: the predicted compact 30-joint control skeleton
+- SOMA RP/SEED v1.1 and locally converted SOMA RP v1.2: the predicted compact 30-joint control skeleton
 - G1 RP/SEED v1: 34 Unitree G1 joints
 
 NVIDIA's Python API expands SOMA's predicted 30 joints to a relaxed-hand
@@ -27,6 +27,8 @@ skeleton-only GLB export, selective LLM2Vec quantisation, divergence reporting,
 and local generation/comparison viewers. General constraint input, 77-joint
 SOMA expansion, skinned-mesh GLB export, and motion-denoiser quantisation are
 not implemented yet.
+
+An optional [Qwen3-0.6B + ubaada adapter](docs/QWEN_ADAPTER.md) can generate text embeddings without the Llama bundle or PyTorch. The default encoder remains unchanged.
 
 ## Build and test on Linux
 
@@ -157,6 +159,25 @@ internal-R&D licence prohibits distributing derivative models, so it must be
 converted locally after the user obtains the upstream checkpoint under its
 gated terms.
 
+### SOMA RP v1.2 (local conversion)
+
+To use the checkpoint targeted by the Qwen adapter, review the
+[NVIDIA model card and terms](https://huggingface.co/nvidia/Kimodo-SOMA-RP-v1.2).
+Download the public upstream files without a text model and convert locally:
+
+```sh
+scripts/download_weights.sh --output "$PWD/models" --model soma-rp-v1.2 \
+  --revision 0e3c89024d896064b6851201373f7834784a386b
+python3 scripts/convert_motion_to_gguf.py \
+  --input "$PWD/models/Kimodo-SOMA-RP-v1.2" --output "$PWD/motion-soma-rp-v1.2.gguf"
+```
+
+The converter verifies the checkpoint, config and all six normalization files
+against the pinned revision. The generated GGUF works with
+`kmd-sample-embedding` and a 4096-value F32 embedding; converting the motion
+weights does not install a Qwen encoder. There is no published v1.2 GGUF
+assumed by the installer, and the default model is unchanged.
+
 The text bundle includes converted Meta Llama 3 material and retains its
 separate terms. Review every selected model card before downloading or
 redistributing.
@@ -170,7 +191,7 @@ licences.
 | Motion checkpoint | Upstream terms | Commercial use |
 | --- | --- | --- |
 | Kimodo-SMPLX-RP-v1 | [NVIDIA Internal Scientific Research and Development Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-internal-scientific-research-and-development-model-license/) | No; internal, non-production R&D only; derivative model redistribution is prohibited |
-| SOMA RP/SEED v1.1 | [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) | Permitted by the model licence |
+| SOMA RP/SEED v1.1 and SOMA RP v1.2 | [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) | Permitted by the model licence |
 | G1 RP/SEED v1 | [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) | Permitted by the model licence |
 
 The SMPL-X warning is about NVIDIA's trained Kimodo checkpoint, not the mere
