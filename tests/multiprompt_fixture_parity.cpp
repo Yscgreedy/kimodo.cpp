@@ -62,7 +62,13 @@ error compare_masked(const std::vector<float> &actual, const std::vector<float> 
 
 }
 
+void check_text_only_cfg_transitions(const char *model);
+
 int main(int argc, char **argv) try {
+    if (argc == 3 && std::string_view(argv[2]) == "--text-only-cfg-transitions") {
+        check_text_only_cfg_transitions(argv[1]);
+        return 0;
+    }
     if (argc != 3) {
         std::fprintf(stderr, "usage: %s MOTION.gguf FIXTURE_DIR\n", argv[0]);
         return 2;

@@ -84,7 +84,7 @@ if(EXISTS "${KIMODO_GGML_SOURCE_DIR}/CMakeLists.txt")
   target_link_libraries(kimodo-llm-tokenizer-test PRIVATE ggml)
   add_executable(kimodo-llm-embedding-parity tests/llm_embedding_parity.cpp)
   target_link_libraries(kimodo-llm-embedding-parity PRIVATE ggml ${KIMODO_VK_LIBS})
-  add_executable(kimodo-multiprompt-fixture-parity tests/multiprompt_fixture_parity.cpp)
+  add_executable(kimodo-multiprompt-fixture-parity tests/multiprompt_fixture_parity.cpp tests/text_only_cfg_transition.cpp)
   target_sources(kimodo-multiprompt-fixture-parity PRIVATE src/gguf.cpp src/ggml_weights.cpp src/denoiser.cpp src/sequence.cpp src/motion_rep.cpp src/diffusion.cpp)
   target_include_directories(kimodo-multiprompt-fixture-parity PRIVATE src)
   target_link_libraries(kimodo-multiprompt-fixture-parity PRIVATE ggml ${KIMODO_VK_LIBS})
@@ -118,6 +118,22 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/quantization_metrics_test.py")
   endif()
   if(KIMODO_HAVE_GGML)
+    if(EXISTS "${KIMODO_ROOT_PARITY_MODEL}")
+      add_test(NAME kimodo-text-only-cfg-transitions-cpu
+        COMMAND "${CMAKE_COMMAND}" -E env KIMODO_BACKEND=cpu KIMODO_MOTION_TEXT_ONLY_CFG=1
+          KIMODO_MOTION_GRAPH_CACHE=1 KIMODO_MOTION_PACKED_ATTENTION=1
+          "$<TARGET_FILE:kimodo-multiprompt-fixture-parity>" "${KIMODO_ROOT_PARITY_MODEL}" --text-only-cfg-transitions)
+    endif()
+    if(Python3_Interpreter_FOUND AND EXISTS "${KIMODO_ROOT_PARITY_MODEL}"
+       AND EXISTS "${KIMODO_ROOT_PARITY_FIXTURE}/text_features.f32"
+       AND EXISTS "${KIMODO_ROOT_PARITY_FIXTURE}/sampling_initial_noise.f32")
+      add_test(NAME kimodo-text-only-cfg-cpu
+        COMMAND "${CMAKE_COMMAND}" -E env KIMODO_BACKEND=cpu
+          "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/text_only_cfg_test.py"
+          "$<TARGET_FILE:kmd-sample-embedding>" "${KIMODO_ROOT_PARITY_MODEL}"
+          "${KIMODO_ROOT_PARITY_FIXTURE}/text_features.f32"
+          "${KIMODO_ROOT_PARITY_FIXTURE}/sampling_initial_noise.f32" 8 2)
+    endif()
     add_test(NAME kimodo-llm-text-session-cpu
       COMMAND "${CMAKE_COMMAND}" -E env KIMODO_BACKEND=cpu "$<TARGET_FILE:kimodo-llm-text-session-parity>" "${KIMODO_LLM_TEXT_BUNDLE}" "${KIMODO_LLM_TEXT_FIXTURE}")
     if(KIMODO_ENABLE_VULKAN AND TARGET ggml-vulkan)
