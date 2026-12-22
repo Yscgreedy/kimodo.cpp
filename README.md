@@ -42,6 +42,8 @@ cmake --build --preset debug
 ctest --preset debug
 ```
 
+The asset-free C API and diffusion checks also run in Release. CTest lists the C API embedding/text integrations separately as **Disabled** if GGML or their respective fixtures are unavailable at configure time. Configure again after installing fixtures. For a non-default motion checkpoint, pass `-DKIMODO_ROOT_PARITY_MODEL=…` and its expected `-DKIMODO_CAPI_EXPECTED_JOINTS=30` (SOMA), `34` (G1) or `22` (SMPL-X). The separate SMPL-X reference-parity suite still requires its own matching assets.
+
 The standard test suite requires the local motion GGUF, text bundle, and
 fixtures. It never downloads weights by itself. `release`, `asan-ubsan`, and
 `fuzz` presets are also available.
