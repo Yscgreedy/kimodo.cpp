@@ -59,7 +59,9 @@ class IntegrationBatch(unittest.TestCase):
                 target.mkdir()
                 if "missing" not in faults:
                     (target/"root_positions.f32").write_bytes(bytes(30*3*4))
-                rot=bytes(30*30*4*4)
+                rot=struct.pack("<4f", 0, 0, 0, 1) * (30*30)
+                if i == 1 and "nonunit" in faults:
+                    rot = rot[:-16] + bytes(16)
                 if i == 1 and "nan" in faults:
                     rot=struct.pack("<f",float("nan"))+rot[4:]
                 (target/"local_rotations_xyzw.f32").write_bytes(rot)
@@ -99,6 +101,12 @@ class IntegrationBatch(unittest.TestCase):
                             (ValueError,["nan"]), (FileNotFoundError,["missing"]), (subprocess.TimeoutExpired,["timeout"])):
             with self.subTest(faults=faults), self.assertRaises(err):
                 self.invoke(faults=faults)
+            self.assertFalse(self.output.exists())
+
+    def test_last_clip_nonunit_rotation_blocks_all_publication(self):
+        for flags in ([], ["--glb"]):
+            with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, "frame 29 joint 29"):
+                self.invoke(*flags, faults=["nonunit"])
             self.assertFalse(self.output.exists())
 
     def test_failed_glb_never_claims_success(self):

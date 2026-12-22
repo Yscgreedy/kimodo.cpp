@@ -12,6 +12,8 @@ from tempfile import TemporaryDirectory, TemporaryFile
 
 from tokenizers import Tokenizer
 
+from export_glb import check_joint_rotations
+
 from qwen_motion_batch import MAX_MOTION_CLIPS, MAX_MOTION_BATCH_FRAMES, batch_motion
 
 
@@ -140,10 +142,17 @@ def motion_streams(directory, frames, joints=None):
     if streams[0].stat().st_size != frames * 3 * 4:
         raise ValueError("incomplete root positions from motion sampler")
     allowed = (22, 30, 34) if joints is None else (joints,)
-    if streams[1].stat().st_size not in (frames * j * 4 * 4 for j in allowed):
+    rotation_bytes = streams[1].stat().st_size
+    if rotation_bytes not in (frames * j * 4 * 4 for j in allowed):
         raise ValueError("unexpected frame or joint count in local rotations")
-    if not all(finite_stream(stream) for stream in streams):
-        raise ValueError("non-finite value in motion output")
+    if not finite_stream(streams[0]):
+        raise ValueError("non-finite root position")
+    joint_count = rotation_bytes // (frames * 16)
+    with streams[1].open("rb") as stream:
+        first_rotation = 0
+        for chunk in iter(lambda: stream.read(65536), b""):
+            check_joint_rotations(chunk, joint_count, first_rotation)
+            first_rotation += len(chunk) // 16
     return streams
 
 

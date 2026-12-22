@@ -72,7 +72,7 @@ class QwenAdapter(unittest.TestCase):
                             qwen.main()
                 self.assertFalse(self.output.exists())
 
-    def run_motion(self, joints=30, root_value=0.):
+    def run_motion(self, joints=30, root_value=0., last_w=1.):
         def invoke(args, check, env, cwd):
             out = Path(args[-1])
             if args[0] == "kmd-qwen-encode-ids":
@@ -80,7 +80,9 @@ class QwenAdapter(unittest.TestCase):
                 return
             out.mkdir()
             (out / "root_positions.f32").write_bytes(struct.pack("<f", root_value) * 6)
-            (out / "local_rotations_xyzw.f32").write_bytes(bytes(2 * joints * 4 * 4))
+            unit = struct.pack("<4f", 0, 0, 0, 1)
+            last = struct.pack("<4f", 0, 0, 0, last_w)
+            (out / "local_rotations_xyzw.f32").write_bytes(unit * (2 * joints - 1) + last)
         argv = ["encode", "--base", str(self.dir), "--weights", "x", "--motion", "m",
                 "--prompt-file", str(self.prompt), "--output", str(self.output), "--frames", "2"]
         with patch.object(qwen, "prompt_tokens", return_value=[32]), patch.object(
@@ -88,10 +90,25 @@ class QwenAdapter(unittest.TestCase):
             qwen.main()
 
     def test_invalid_motion_not_published(self):
-        for kwargs in ({"joints": 1}, {"root_value": float("inf")}):
+        for kwargs in ({"joints": 1}, {"root_value": float("inf")}, {"last_w": 0.}, {"last_w": 1.01}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 self.run_motion(**kwargs)
             self.assertFalse(self.output.exists())
+
+    def test_chunk_boundary_preserves_rotation_index_and_sign(self):
+        joints, frames = 34, 121
+        count = joints * frames
+        self.assertGreater(count, 4096)
+        (self.dir / "root_positions.f32").write_bytes(bytes(frames * 12))
+        path = self.dir / "local_rotations_xyzw.f32"
+        almost_unit = struct.pack("<4f", 0, 0, 0, -1.0005)
+        original = almost_unit * count
+        path.write_bytes(original)
+        self.assertEqual(qwen.motion_streams(self.dir, frames, joints)[1], path)
+        self.assertEqual(path.read_bytes(), original)
+        path.write_bytes(original[:-16] + bytes(16))
+        with self.assertRaisesRegex(ValueError, "frame 120 joint 33"):
+            qwen.motion_streams(self.dir, frames, joints)
 
     def test_partial_motion_publish_can_retry(self):
         link = os.link
