@@ -95,6 +95,25 @@ node hierarchy (no mesh), ready to copy into a Three.js project. It is also
 available from `/api/animations/<animation-id>/animation.glb` while the demo
 is running.
 
+### Export an existing motion without starting the viewer
+
+For a single native output directory containing `root_positions.f32` and
+`local_rotations_xyzw.f32`, use the same animated-node writer offline:
+
+```sh
+go run ./demo export-clip --skeleton g1skel34 --motion-dir ./output_motion --output ./walk.g1.glb
+```
+
+A built `kimodo-demo` executable accepts the same subcommand; it does not
+launch a server, load weights, or need a GPU. Select the exact source
+skeleton (`g1skel34`, `soma30`, or `smplx22`), not the desired target:
+this is not retargeting. Output is 30 FPS, node-only, with one root
+translation and one local XYZW rotation per joint. The MotionBricks G1
+demo accepts `g1skel34` clips of at least four frames. This does not
+produce a skinned character, an Unreal mesh, or a MotionBricks style.
+Output must be a new path on a filesystem that supports hard links (e.g.
+NTFS or ext4); existing files are never replaced.
+
 The demo keeps all 32 layers of its default Q8 text encoder in VRAM for maximum
 throughput, while executing them as bounded eight-layer GGML graphs. Its 10 GiB
 residency ceiling makes the larger BF16 reference stream in bounded groups on a

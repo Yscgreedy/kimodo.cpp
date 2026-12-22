@@ -247,10 +247,12 @@ type gltfBufferView struct {
 	ByteLength int `json:"byteLength"`
 }
 type gltfAccessor struct {
-	BufferView    int    `json:"bufferView"`
-	ComponentType int    `json:"componentType"`
-	Count         int    `json:"count"`
-	Type          string `json:"type"`
+	BufferView    int       `json:"bufferView"`
+	ComponentType int       `json:"componentType"`
+	Count         int       `json:"count"`
+	Type          string    `json:"type"`
+	Min           []float32 `json:"min,omitempty"`
+	Max           []float32 `json:"max,omitempty"`
 }
 
 func appendF32(dst []byte, values []float32) []byte {
@@ -289,7 +291,7 @@ func writeSkeletonGLB(path string, roots, rotations []float32, skeleton skeleton
 		}
 		rotationViews[joint] = addView(track)
 	}
-	accessors := []gltfAccessor{{BufferView: timeView, ComponentType: 5126, Count: frames, Type: "SCALAR"}, {BufferView: rootView, ComponentType: 5126, Count: frames, Type: "VEC3"}}
+	accessors := []gltfAccessor{{BufferView: timeView, ComponentType: 5126, Count: frames, Type: "SCALAR", Min: []float32{0}, Max: []float32{times[frames-1]}}, {BufferView: rootView, ComponentType: 5126, Count: frames, Type: "VEC3"}}
 	for _, view := range rotationViews {
 		accessors = append(accessors, gltfAccessor{BufferView: view, ComponentType: 5126, Count: frames, Type: "VEC4"})
 	}
@@ -456,6 +458,13 @@ func (g *gallery) worker() {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "export-clip" {
+		if err := exportClip(os.Args[2:], os.Stderr); err != nil && err != flag.ErrHelp {
+			fmt.Fprintln(os.Stderr, "export-clip:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	preferPacked := func(packed, legacy string) string {
 		if info, err := os.Stat(packed); err == nil && info.Mode().IsRegular() {
 			return packed
