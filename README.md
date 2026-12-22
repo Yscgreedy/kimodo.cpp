@@ -219,3 +219,44 @@ nix develop path:. --command python scripts/publish_gguf.py --component motion \
 nix develop path:. --command python scripts/publish_gguf.py --component text \
   --upload --confirm-upstream-licences
 ```
+## Reusing a motion model for caller-supplied embeddings
+
+If another tool already produced a 4096-value F32 Kimodo embedding, use the
+explicit native command without loading a text encoder:
+
+    kmd-generate --embedding MOTION.gguf EMBEDDING.f32 FRAMES STEPS SEED OUTPUT_DIR
+
+For multiple requests, launch one:
+
+    kmd-generate --embedding-batch MOTION.gguf
+
+This process reads one UTF-8 tab-separated request per stdin line (LF or CRLF), in the
+order **embedding path, frames, steps, seed, output directory**. It writes
+one flushed stdout receipt per request: OK, frame count and joint count
+(tab-separated), or ERR and a reason. Profiling and backend logs are on
+stderr. Close stdin when finished. The process also exits after 256
+requests, including rejected lines. An unterminated last line or a line longer
+than 8192 bytes emits an error and terminates the worker without processing
+that record. No network listener is opened.
+
+The worker owns one motion model, lazily loads weights once, and runs jobs
+serially; it does not combine inputs into one GPU graph. These modes accept
+2–300 frames, 1–100 DDIM steps and an unsigned 64-bit seed; both use existing
+text and constraint guidance weights of 2. On supported little-endian
+platforms the embedding is exactly 16,384 bytes of finite IEEE F32 data, no
+header. The output parent must exist and the output directory itself must not
+exist; its only successful products are root_positions.f32 and
+local_rotations_xyzw.f32. The worker reports success only after validating sizes
+and finite coordinates and closing both newly created files successfully. The
+two files are not published atomically: consumers must wait for success before
+reading them. On failure the worker attempts to remove only the files it
+created and the new directory if empty. If cleanup is blocked externally,
+inspect any incomplete output and retry with a fresh directory. These are local commands for trusted callers who
+are already allowed to read and write the specified paths.
+
+The legacy text CLI and text sequence worker are unchanged. With the same
+model, backend, precision mode, embedding, seed, frames and sampler steps,
+use one-shot versus worker output checks before comparing performance. The
+fixed-weights native acceptance can be run with:
+
+    python tests/embedding_batch_test.py PATH_TO_KMD_GENERATE PATH_TO_MOTION_GGUF
