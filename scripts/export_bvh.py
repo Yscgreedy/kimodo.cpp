@@ -37,26 +37,27 @@ SOMA30_OFFSETS = [
 ]
 
 def quat_to_euler_zxy(x, y, z, w):
-    """Convert XYZW quaternion to ZXY Euler angles in degrees."""
-    # Matrix elements
-    m00 = 1.0 - 2.0 * (y * y + z * z)
-    m01 = 2.0 * (x * y - z * w)
-    m02 = 2.0 * (x * z + y * w)
-    m10 = 2.0 * (x * y + z * w)
-    m11 = 1.0 - 2.0 * (x * x + z * z)
-    m12 = 2.0 * (y * z - x * w)
-    m20 = 2.0 * (x * z - y * w)
-    m21 = 2.0 * (y * z + x * w)
-    m22 = 1.0 - 2.0 * (x * x + y * y)
+    """Decompose the quaternion into the BVH channels' Rz @ Rx @ Ry orientation."""
+    norm_squared = x*x + y*y + z*z + w*w
+    if not abs(norm_squared - 1.0) <= 0.002:
+        raise ValueError("expected a finite unit XYZW rotation")
+    factor = 2.0 / norm_squared
+    m00 = 1.0 - factor * (y*y + z*z)
+    m01 = factor * (x*y - z*w)
+    m10 = factor * (x*y + z*w)
+    m11 = 1.0 - factor * (x*x + z*z)
+    m20 = factor * (x*z - y*w)
+    m21 = factor * (y*z + x*w)
+    m22 = 1.0 - factor * (x*x + y*y)
 
-    # Extract ZXY
-    asin_val = max(-1.0, min(1.0, -m12))
-    rot_x = math.asin(asin_val)
-    if abs(rot_x) < math.pi / 2 - 1e-4:
-        rot_z = math.atan2(m10, m11)
-        rot_y = math.atan2(m02, m22)
+    cos_x = math.hypot(m01, m11)
+    rot_x = math.atan2(m21, cos_x)
+    if cos_x > 1e-8:
+        rot_z = math.atan2(-m01, m11)
+        rot_y = math.atan2(-m20, m22)
     else:
-        rot_z = math.atan2(-m01, m00)
+        # At either pole only the combined Z/Y rotation is identifiable.
+        rot_z = math.atan2(m10, m00)
         rot_y = 0.0
 
     return math.degrees(rot_z), math.degrees(rot_x), math.degrees(rot_y)

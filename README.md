@@ -8,12 +8,12 @@ GGML/C++ implementation of NVIDIA's Kimodo text-to-motion model.
 
 ## Status
 
-The five released Kimodo motion checkpoints accept either a UTF-8 prompt or a
+The supported Kimodo motion checkpoints accept either a UTF-8 prompt or a
 precomputed LLM2Vec embedding and generate local rotations plus root
 translations on CPU or Vulkan:
 
 - SMPL-X RP v1: 22 joints
-- SOMA RP/SEED v1.1: the predicted compact 30-joint control skeleton
+- SOMA RP/SEED v1.1 and locally converted SOMA RP v1.2: the predicted compact 30-joint control skeleton
 - G1 RP/SEED v1: 34 Unitree G1 joints
 
 NVIDIA's Python API expands SOMA's predicted 30 joints to a relaxed-hand
@@ -28,6 +28,8 @@ and local generation/comparison viewers. General constraint input, 77-joint
 SOMA expansion, skinned-mesh GLB export, and motion-denoiser quantisation are
 not implemented yet.
 
+An optional [Qwen3-0.6B + ubaada adapter](docs/QWEN_ADAPTER.md) can generate text embeddings without the Llama bundle or PyTorch. The default encoder remains unchanged.
+
 ## Build and test on Linux
 
 Install a C++23 compiler, CMake 3.25+, Ninja, Python 3 with the Hugging Face
@@ -41,6 +43,8 @@ cmake --preset debug
 cmake --build --preset debug
 ctest --preset debug
 ```
+
+The asset-free C API and diffusion checks also run in Release. CTest lists the C API embedding/text integrations separately as **Disabled** if GGML or their respective fixtures are unavailable at configure time. Configure again after installing fixtures. For a non-default motion checkpoint, pass `-DKIMODO_ROOT_PARITY_MODEL=…` and its expected `-DKIMODO_CAPI_EXPECTED_JOINTS=30` (SOMA), `34` (G1) or `22` (SMPL-X). The separate SMPL-X reference-parity suite still requires its own matching assets.
 
 The standard test suite requires the local motion GGUF, text bundle, and
 fixtures. It never downloads weights by itself. `release`, `asan-ubsan`, and
@@ -94,6 +98,25 @@ generation. Every successful animation also writes a standalone
 node hierarchy (no mesh), ready to copy into a Three.js project. It is also
 available from `/api/animations/<animation-id>/animation.glb` while the demo
 is running.
+
+### Export an existing motion without starting the viewer
+
+For a single native output directory containing `root_positions.f32` and
+`local_rotations_xyzw.f32`, use the same animated-node writer offline:
+
+```sh
+go run ./demo export-clip --skeleton g1skel34 --motion-dir ./output_motion --output ./walk.g1.glb
+```
+
+A built `kimodo-demo` executable accepts the same subcommand; it does not
+launch a server, load weights, or need a GPU. Select the exact source
+skeleton (`g1skel34`, `soma30`, or `smplx22`), not the desired target:
+this is not retargeting. Output is 30 FPS, node-only, with one root
+translation and one local XYZW rotation per joint. The MotionBricks G1
+demo accepts `g1skel34` clips of at least four frames. This does not
+produce a skinned character, an Unreal mesh, or a MotionBricks style.
+Output must be a new path on a filesystem that supports hard links (e.g.
+NTFS or ext4); existing files are never replaced.
 
 The demo keeps all 32 layers of its default Q8 text encoder in VRAM for maximum
 throughput, while executing them as bounded eight-layer GGML graphs. Its 10 GiB
@@ -157,6 +180,25 @@ internal-R&D licence prohibits distributing derivative models, so it must be
 converted locally after the user obtains the upstream checkpoint under its
 gated terms.
 
+### SOMA RP v1.2 (local conversion)
+
+To use the checkpoint targeted by the Qwen adapter, review the
+[NVIDIA model card and terms](https://huggingface.co/nvidia/Kimodo-SOMA-RP-v1.2).
+Download the public upstream files without a text model and convert locally:
+
+```sh
+scripts/download_weights.sh --output "$PWD/models" --model soma-rp-v1.2 \
+  --revision 0e3c89024d896064b6851201373f7834784a386b
+python3 scripts/convert_motion_to_gguf.py \
+  --input "$PWD/models/Kimodo-SOMA-RP-v1.2" --output "$PWD/motion-soma-rp-v1.2.gguf"
+```
+
+The converter verifies the checkpoint, config and all six normalization files
+against the pinned revision. The generated GGUF works with
+`kmd-sample-embedding` and a 4096-value F32 embedding; converting the motion
+weights does not install a Qwen encoder. There is no published v1.2 GGUF
+assumed by the installer, and the default model is unchanged.
+
 The text bundle includes converted Meta Llama 3 material and retains its
 separate terms. Review every selected model card before downloading or
 redistributing.
@@ -170,7 +212,7 @@ licences.
 | Motion checkpoint | Upstream terms | Commercial use |
 | --- | --- | --- |
 | Kimodo-SMPLX-RP-v1 | [NVIDIA Internal Scientific Research and Development Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-internal-scientific-research-and-development-model-license/) | No; internal, non-production R&D only; derivative model redistribution is prohibited |
-| SOMA RP/SEED v1.1 | [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) | Permitted by the model licence |
+| SOMA RP/SEED v1.1 and SOMA RP v1.2 | [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) | Permitted by the model licence |
 | G1 RP/SEED v1 | [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) | Permitted by the model licence |
 
 The SMPL-X warning is about NVIDIA's trained Kimodo checkpoint, not the mere
@@ -219,3 +261,46 @@ nix develop path:. --command python scripts/publish_gguf.py --component motion \
 nix develop path:. --command python scripts/publish_gguf.py --component text \
   --upload --confirm-upstream-licences
 ```
+## Reusing a motion model for caller-supplied embeddings
+
+If another tool already produced a 4096-value F32 Kimodo embedding, use the
+explicit native command without loading a text encoder:
+
+    kmd-generate --embedding MOTION.gguf EMBEDDING.f32 FRAMES STEPS SEED OUTPUT_DIR
+
+For multiple requests, launch one:
+
+    kmd-generate --embedding-batch MOTION.gguf
+
+This process reads one UTF-8 tab-separated request per stdin line (LF or CRLF), in the
+order **embedding path, frames, steps, seed, output directory**. It writes
+one flushed stdout receipt per request: OK, frame count and joint count
+(tab-separated), or ERR and a reason. Profiling and backend logs are on
+stderr. Close stdin when finished. The process also exits after 256
+requests, including rejected lines. An unterminated last line or a line longer
+than 8192 bytes emits an error and terminates the worker without processing
+that record. No network listener is opened.
+
+The worker owns one motion model, lazily loads weights once, and runs jobs
+serially; it does not combine inputs into one GPU graph. These modes accept
+2–300 frames, 1–100 DDIM steps and an unsigned 64-bit seed; both use existing
+text and constraint guidance weights of 2. On supported little-endian
+platforms the embedding is exactly 16,384 bytes of finite IEEE F32 data, no
+header. The output parent must exist and the output directory itself must not
+exist; its only successful products are root_positions.f32 and
+local_rotations_xyzw.f32. The worker reports success only after validating sizes
+and finite coordinates and closing both newly created files successfully. The
+two files are not published atomically: consumers must wait for success before
+reading them. On failure the worker attempts to remove only the files it
+created and the new directory if empty. If cleanup is blocked externally,
+inspect any incomplete output and retry with a fresh directory. These are local commands for trusted callers who
+are already allowed to read and write the specified paths.
+
+The legacy text CLI and text sequence worker are unchanged. With the same
+model, backend, precision mode, embedding, seed, frames and sampler steps,
+use one-shot versus worker output checks before comparing performance. The
+[Qwen JSONL-to-motion launcher](docs/qwen_native.md#generate-an-ordered-batch-of-clips)
+uses this worker after the separate resident text stage. The fixed-weights
+native acceptance can be run with:
+
+    python tests/embedding_batch_test.py PATH_TO_KMD_GENERATE PATH_TO_MOTION_GGUF

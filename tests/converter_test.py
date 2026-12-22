@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -35,6 +37,25 @@ class ConverterInputTest(unittest.TestCase):
         output = self.path.with_suffix(".safetensors")
         output.write_bytes(struct.pack("<Q", len(encoded)) + encoded + payload)
         return output
+
+    def test_v12_identifies_exact_checkpoint_and_stats(self) -> None:
+        root = Path(self.temp.name)
+        model = root / "model.safetensors"
+        stats = root / "mean.npy"
+        manifest = root / "manifest"
+        model.write_bytes(b"model")
+        stats.write_bytes(b"correct stats")
+        model_hash = hashlib.sha256(model.read_bytes()).hexdigest()
+        stats_hash = hashlib.sha256(stats.read_bytes()).hexdigest()
+        manifest.write_text(f"{model_hash}  {model.name}\n{stats_hash}  {stats.name}\n", encoding="ascii")
+        with patch.object(CONVERTER, "SOMA_RP_V12_MANIFEST", manifest):
+            args = root, CONVERTER.SOMA_RP_V12, CONVERTER.SOMA_RP_V12_REVISION
+            self.assertEqual(CONVERTER.source_digest(*args), model_hash)
+            stats.write_bytes(b"different stats")
+            with self.assertRaisesRegex(ValueError, "digest mismatch for mean.npy"):
+                CONVERTER.source_digest(*args)
+            with self.assertRaisesRegex(ValueError, "revision"):
+                CONVERTER.source_digest(root, CONVERTER.SOMA_RP_V12, "other")
 
     def test_valid_f32_safetensors(self) -> None:
         path = self.write_safe({"weight": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}})

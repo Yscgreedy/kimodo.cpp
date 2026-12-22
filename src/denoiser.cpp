@@ -263,9 +263,6 @@ ggml_tensor *layer(ggml_context *ctx,ggml_tensor*x,const ggml_motion_weights&w,s
     a=linear(ctx,a,weight(w,s+"self_attn.out_proj.weight"),weight(w,s+"self_attn.out_proj.bias")); x=norm(ctx,ggml_add(ctx,x,a),weight(w,s+"norm1.weight"),weight(w,s+"norm1.bias")); auto*ff=linear(ctx,x,weight(w,s+"linear1.weight"),weight(w,s+"linear1.bias")); ff=ggml_gelu_erf(ctx,ff); ff=linear(ctx,ff,weight(w,s+"linear2.weight"),weight(w,s+"linear2.bias")); return norm(ctx,ggml_add(ctx,x,ff),weight(w,s+"norm2.weight"),weight(w,s+"norm2.bias"));
 }
 }
-std::expected<std::vector<float>, std::string> run_separated_cfg_denoiser_conditioned(
-    const ggml_motion_weights &, std::span<const float>, std::span<const float>,
-    std::span<const float>, std::span<const float>, float, float, float, float, std::size_t);
 std::expected<std::vector<float>, std::string> run_motion_transformer(
     const ggml_motion_weights &w, std::string_view prefix,
     std::span<const float> motion, size_t motion_dim,
@@ -444,42 +441,68 @@ std::expected<std::vector<float>, std::string> run_two_stage_denoiser(
     return output;
 }
 
+namespace {
+enum class cfg_layout { separated, text_only };
+
+std::expected<std::vector<float>, std::string> evaluate_separated_cfg(
+    const ggml_motion_weights &weights, std::span<const float> motion,
+    std::span<const float> embedding, std::span<const float> observed,
+    std::span<const float> observed_mask, float timestep, float heading,
+    float text_weight, float constraint_weight, std::size_t frames, cfg_layout layout) {
+    const size_t dim = weights.motion_dim();
+    if (!dim || motion.size() != frames * dim || embedding.size() != 4096 ||
+        !std::isfinite(timestep) || !std::isfinite(text_weight) || !std::isfinite(constraint_weight))
+        return std::unexpected("invalid separated CFG denoiser input");
+    const bool has_constraint_row = layout == cfg_layout::separated;
+    if ((has_constraint_row && (observed.size() != motion.size() || observed_mask.size() != motion.size())) ||
+        !std::isfinite(heading))
+        return std::unexpected("invalid separated CFG condition dimensions");
+
+    const size_t batch = has_constraint_row ? 3 : 2;
+    if (profile_enabled())
+        std::fprintf(stderr, "profile motion.cfg rows=%zu\n", batch);
+    std::vector<float> extended(batch * frames * 2 * dim), text(batch * 4096);
+    std::vector<float> times(batch, timestep), headings(batch, heading), mask(batch * frames, 1.f);
+    for (size_t row = 0; row < batch; ++row) {
+        for (size_t frame = 0; frame < frames; ++frame) {
+            const size_t offset = frame * dim;
+            float *dst = extended.data() + (row * frames + frame) * 2 * dim;
+            if (row == 1 && has_constraint_row) {
+                for (size_t d = 0; d < dim; ++d) {
+                    const float weight = observed_mask[offset + d];
+                    dst[d] = motion[offset + d] * (1.f - weight) + observed[offset + d] * weight;
+                }
+                std::memcpy(dst + dim, observed_mask.data() + offset, dim * sizeof(float));
+            } else {
+                std::memcpy(dst, motion.data() + offset, dim * sizeof(float));
+            }
+        }
+    }
+    std::memcpy(text.data(), embedding.data(), 4096 * sizeof(float));
+    auto predictions = run_two_stage_denoiser(weights, extended, text, times, headings, mask, batch, frames);
+    if (!predictions) return std::unexpected(predictions.error());
+    std::vector<float> result(motion.size());
+    const float *text_prediction = predictions->data();
+    const float *constraint = text_prediction + result.size();
+    const float *unconditional = text_prediction + (batch - 1) * result.size();
+    for (size_t i = 0; i < result.size(); ++i)
+        result[i] = unconditional[i] + text_weight * (text_prediction[i] - unconditional[i])
+                  + constraint_weight * (constraint[i] - unconditional[i]);
+    return result;
+}
+} // namespace
+
 std::expected<std::vector<float>, std::string> run_separated_cfg_denoiser(
     const ggml_motion_weights &weights, std::span<const float> motion,
     std::span<const float> embedding, float timestep, float text_weight,
     float constraint_weight, std::size_t frames) {
-    const std::vector<float> empty(frames*weights.motion_dim(), 0.f);
-    return run_separated_cfg_denoiser_conditioned(weights, motion, embedding, empty, empty,
-                                                  timestep, 0.f, text_weight, constraint_weight, frames);
-}
-
-std::expected<std::vector<float>, std::string> run_separated_cfg_denoiser_conditioned(
-    const ggml_motion_weights &weights, std::span<const float> motion,
-    std::span<const float> embedding, std::span<const float> observed,
-    std::span<const float> observed_mask, float timestep, float heading,
-    float text_weight, float constraint_weight, std::size_t frames) {
-    const size_t dim=weights.motion_dim();
-    if (!dim || motion.size()!=frames*dim || embedding.size()!=4096 || !std::isfinite(timestep) || !std::isfinite(text_weight) || !std::isfinite(constraint_weight))
-        return std::unexpected("invalid separated CFG denoiser input");
-    if (observed.size()!=frames*dim || observed_mask.size()!=frames*dim || !std::isfinite(heading))
-        return std::unexpected("invalid separated CFG condition dimensions");
-    constexpr size_t cfg_batch=3; std::vector<float> extended(cfg_batch*frames*2*dim), text(cfg_batch*4096), times(cfg_batch,timestep), headings(cfg_batch,heading), mask(cfg_batch*frames,1.f);
-    for(size_t b=0;b<cfg_batch;++b) for(size_t t=0;t<frames;++t) {
-        auto *dst=extended.data()+(b*frames+t)*2*dim;
-        std::memcpy(dst,motion.data()+t*dim,dim*sizeof(float));
-        // Upstream separated CFG is [text, constraint, unconditional]. Only
-        // the constraint branch receives observed motion and its feature mask.
-        if (b==1) for (size_t d=0;d<dim;++d) dst[d]=motion[t*dim+d]*(1.f-observed_mask[t*dim+d])+observed[t*dim+d]*observed_mask[t*dim+d];
-        if (b==1) std::memcpy(dst+dim,observed_mask.data()+t*dim,dim*sizeof(float));
-    }
-    // Only branch zero has text. Branch one is constraint-only; branch two is
-    // unconditional. This is the upstream separated-CFG batch order.
-    std::memcpy(text.data(),embedding.data(),4096*sizeof(float));
-    auto all=run_two_stage_denoiser(weights,extended,text,times,headings,mask,cfg_batch,frames);
-    if(!all)return std::unexpected(all.error());
-    std::vector<float> result(frames*dim);
-    for(size_t i=0;i<result.size();++i) result[i]=(*all)[2*result.size()+i]+text_weight*((*all)[i]-(*all)[2*result.size()+i])+constraint_weight*((*all)[result.size()+i]-(*all)[2*result.size()+i]);
-    return result;
+    const char *compact = std::getenv("KIMODO_MOTION_TEXT_ONLY_CFG");
+    if (compact && std::string_view(compact) == "1")
+        return evaluate_separated_cfg(weights, motion, embedding, {}, {}, timestep, 0.f,
+                                      text_weight, constraint_weight, frames, cfg_layout::text_only);
+    const std::vector<float> empty(frames * weights.motion_dim(), 0.f);
+    return evaluate_separated_cfg(weights, motion, embedding, empty, empty, timestep, 0.f,
+                                  text_weight, constraint_weight, frames, cfg_layout::separated);
 }
 
 std::expected<std::vector<float>, std::string> sample_motion_from_noise(
@@ -512,8 +535,9 @@ std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditio
     auto schedule=make_cosine_schedule(1000,steps); if(!schedule)return std::unexpected(schedule.error());
     std::vector<float> state(initial.begin(),initial.end()), next(state.size());
     for(unsigned i=steps;i-->0;) {
-        auto clean=run_separated_cfg_denoiser_conditioned(weights,state,embedding,observed,observed_mask,
-                                                           float(schedule->use_timesteps[i]),heading,text_weight,constraint_weight,frames);
+        auto clean = evaluate_separated_cfg(weights, state, embedding, observed, observed_mask,
+            float(schedule->use_timesteps[i]), heading, text_weight, constraint_weight, frames,
+            cfg_layout::separated);
         if(!clean)return std::unexpected(clean.error());
         auto stepped=ddim_step(*schedule,i,state.data(),clean->data(),next.data(),state.size());
         if(!stepped)return std::unexpected(stepped.error());
