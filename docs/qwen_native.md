@@ -45,8 +45,9 @@ native executable.
 The native format stores merged backbone matrix weights in FP16 (BF16 source
 values are expanded before the merge) and projection parameters and norms in
 FP32. It is intended to match a floating-point reference numerically, not
-bit-for-bit. The process uploads/loads the fixed bundle for each invocation;
-it is not a persistent text service. CPU is the default for this tool;
+bit-for-bit. A single-prompt invocation loads the bundle once. An optional
+resident worker avoids reloading the weights across prompts; it does not cache
+embeddings or reuse compute graphs. CPU is the default for this tool;
 `KIMODO_BACKEND=vulkan` explicitly requests a compiled, compatible Vulkan
 backend and fails rather than silently falling back. Physical Vulkan device
 parity and performance have not been established. The published adapter targets
@@ -73,3 +74,54 @@ python tests/qwen_native_oracle.py --binary build/release/kmd-qwen-encode-ids \
 The checker requires nine completed hash-bound cases rather than accepting an
 empty manifest. It uses the published tokenizer's recorded IDs to isolate
 encoder parity. It does not certify new motion quality or tokenizer correctness.
+
+### Encode a batch without reloading Qwen
+
+Write a UTF-8 JSONL file: one quoted JSON string per line, no surrounding list.
+For example, `"A person walks forward."` on line one and `"向左走，再转身。"`
+on line two. A quoted empty string produces all zeros. The batch accepts up
+to 256 prompts, each at most 65,536 bytes as serialized JSON. As in single mode,
+the official tokenizer truncates each prompt to 256 tokens.
+
+```sh
+python scripts/qwen_motion.py --base /models/qwen --weights /models/qwen-kimodo.gguf \
+  --bin-dir build/release --prompt-jsonl motions.jsonl --embedding-only \
+  --output motion-embeddings
+```
+
+The launcher runs the tokenizer and encoder once and writes `0001.f32`,
+`0002.f32`, and so on to a new directory, in input order. It checks the
+worker's exit status and all frame lengths and values before publishing. The
+worker deadline is 900 seconds by default; set `--batch-timeout` in seconds
+for longer batches. A failed or timed-out worker publishes no output. This
+mode makes embeddings only; sample each with `kmd-generate --embedding`.
+The existing single-prompt and motion invocation syntax do not change.
+
+To integrate a local interactive client, launch `kmd-qwen-encode-ids
+BUNDLE.gguf --stdio` as a subprocess. There is no network listener.
+
+- stdin: one line of comma-separated decimal token IDs (0–151668, 1–6
+  digits each, at most 256 IDs), terminated with LF or CRLF. A blank line
+  requests the zero vector.
+- stdout: exactly 16,384 binary bytes per valid request, 4,096 little-endian
+  floats, no headers. For pipes, send one request and drain its frame
+  before sending the next, or drain concurrently. Never use a text-mode
+  reader. Diagnostics, including optional `KIMODO_PROFILE`, go to stderr.
+- The first nonempty request uploads the immutable model selected at
+  startup. Restart the process to change the model or backend. EOF between
+  lines shuts it down (empty stream performs no model validation). Bad
+  requests, incomplete final lines and backend failures exit nonzero.
+  Earlier complete raw frames may exist, but no frame is sent for a bad
+  request; treat a missing/short frame or nonzero exit as failure. Clients
+  own the worker deadline and can terminate it to cancel outstanding work.
+
+The opt-in mixed-length benchmark exercises the native encoder only. It warms
+the file cache first, matches all token IDs and output bytes, and reports
+weight-loading and per-prompt graph time separately. Without `wait4` it does
+not report RSS. It is not a Vulkan or motion-generation benchmark.
+
+```sh
+python benchmarks/qwen/resident.py --binary build/release/kmd-qwen-encode-ids \
+  --weights /models/qwen-kimodo.gguf --tokenizer /models/qwen/tokenizer.json \
+  --counts 1 10 50 --threads 3
+```
