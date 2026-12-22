@@ -12,6 +12,8 @@ from tempfile import TemporaryDirectory, TemporaryFile
 
 from tokenizers import Tokenizer
 
+from qwen_motion_batch import MAX_MOTION_CLIPS, MAX_MOTION_BATCH_FRAMES, batch_motion
+
 
 EMBEDDING_BYTES = 4096 * 4
 MAX_BATCH = 256
@@ -104,23 +106,45 @@ def publish_outputs(candidates, destination):
         raise
 
 
-def batch_embeddings(encoder, weights, tokenizer, prompt_file, output, timeout, *, child_env=None, child_cwd=None):
-    with TemporaryDirectory(dir=output.parent) as stage, TemporaryFile() as requests, TemporaryFile() as responses:
+def stage_embeddings(encoder, weights, tokenizer, prompt_file, stage, timeout, *, child_env, child_cwd,
+                     frames=None):
+    with TemporaryFile() as requests, TemporaryFile() as responses:
         count = stage_batch(prompt_file, tokenizer, requests)
-        # Real files avoid pipe backpressure while either side writes its half of the batch.
+        if frames is not None and (count > MAX_MOTION_CLIPS or count * frames > MAX_MOTION_BATCH_FRAMES):
+            raise ValueError("motion batch exceeds 64 clips or 9600 total frames")
+        # Files avoid pipe backpressure. run() waits for the text worker before a motion model can load.
         subprocess.run([encoder, str(weights.resolve()), "--stdio"], stdin=requests,
                        stdout=responses, check=True, timeout=timeout, env=child_env, cwd=child_cwd)
-        responses.seek(0)
         candidates = []
+        responses.seek(0)
         for i in range(count):
             payload = responses.read(EMBEDDING_BYTES)
             checked_embedding(payload)
-            candidate = Path(stage) / f"{i+1:04d}.f32"
+            candidate = stage / f"{i+1:04d}.f32"
             candidate.write_bytes(payload)
             candidates.append(candidate)
         if responses.read(1):
             raise ValueError("encoder returned unexpected trailing bytes")
+        return candidates
+
+
+def batch_embeddings(encoder, weights, tokenizer, prompt_file, output, timeout, *, child_env=None, child_cwd=None):
+    with TemporaryDirectory(dir=output.parent) as stage:
+        candidates = stage_embeddings(encoder, weights, tokenizer, prompt_file, Path(stage), timeout,
+                                      child_env=child_env, child_cwd=child_cwd)
         publish_outputs(candidates, output)
+
+
+def motion_streams(directory, frames, joints=None):
+    streams = [directory / name for name in ("root_positions.f32", "local_rotations_xyzw.f32")]
+    if streams[0].stat().st_size != frames * 3 * 4:
+        raise ValueError("incomplete root positions from motion sampler")
+    allowed = (22, 30, 34) if joints is None else (joints,)
+    if streams[1].stat().st_size not in (frames * j * 4 * 4 for j in allowed):
+        raise ValueError("unexpected frame or joint count in local rotations")
+    if not all(finite_stream(stream) for stream in streams):
+        raise ValueError("non-finite value in motion output")
+    return streams
 
 
 def main():
@@ -130,8 +154,8 @@ def main():
     ap.add_argument("--bin-dir", type=Path, help="directory of the native executables (default: PATH)")
     prompt = ap.add_mutually_exclusive_group(required=True)
     prompt.add_argument("--prompt-file", type=Path, help="raw UTF-8 prompt; no chat template")
-    prompt.add_argument("--prompt-jsonl", type=Path, help="one quoted UTF-8 prompt per line (embedding-only)")
-    ap.add_argument("--output", required=True, type=Path, help="new motion directory or a new .f32 for --embedding-only")
+    prompt.add_argument("--prompt-jsonl", type=Path, help="one quoted UTF-8 prompt per line")
+    ap.add_argument("--output", required=True, type=Path, help="new output directory, or new .f32 for single --embedding-only")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--motion", type=Path, help="motion GGUF for seeded generation")
     mode.add_argument("--embedding-only", action="store_true", help="stop after encoding the prompt")
@@ -140,6 +164,10 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--batch-timeout", type=float, default=DEFAULT_BATCH_TIMEOUT,
                     help="resident worker deadline in seconds (default: 900)")
+    ap.add_argument("--backend", choices=("cpu", "vulkan"),
+                    help="batch motion backend for both phases (default: cpu; Vulkan is strict)")
+    ap.add_argument("--batch-threads", type=int, help="native CPU threads for batch motion (1..16, default: 4)")
+    ap.add_argument("--glb", action="store_true", help="export a SOMA 30-joint proxy GLB for each clip")
     args = ap.parse_args()
     if not 1 <= args.frames <= 10000 or not 1 <= args.steps <= 1000 or not 0 <= args.seed < 2**64:
         ap.error("expected 1..10000 frames, 1..1000 steps and a uint64 seed")
@@ -147,9 +175,19 @@ def main():
         ap.error("--batch-timeout must be positive and finite")
     if not args.prompt_jsonl and args.batch_timeout != DEFAULT_BATCH_TIMEOUT:
         ap.error("--batch-timeout requires --prompt-jsonl")
-    if args.prompt_jsonl and not args.embedding_only:
-        ap.error("--prompt-jsonl requires --embedding-only")
-    if args.output.exists():
+    is_motion_batch = args.prompt_jsonl is not None and args.motion is not None
+    if (args.backend is not None or args.batch_threads is not None or args.glb) and not is_motion_batch:
+        ap.error("--backend, --batch-threads and --glb require --prompt-jsonl with --motion")
+    if is_motion_batch:
+        if not 2 <= args.frames <= 300 or not 1 <= args.steps <= 100:
+            ap.error("motion batch needs 2..300 frames and 1..100 steps per clip")
+        if args.batch_threads is None:
+            args.batch_threads = 4
+        if not 1 <= args.batch_threads <= 16:
+            ap.error("motion batch requires --batch-threads in 1..16")
+        if args.backend is None:
+            args.backend = "cpu"
+    if os.path.lexists(args.output):
         ap.error(f"output exists: {args.output}")
 
     def executable(name):
@@ -166,9 +204,12 @@ def main():
     child_env = windows_runtime_env(args.bin_dir)
     child_cwd = args.bin_dir.resolve() if child_env is not None else None
     if args.prompt_jsonl:
-        batch_embeddings(encoder, args.weights, load_tokenizer(args.base / "tokenizer.json"),
-                         args.prompt_jsonl, args.output, args.batch_timeout,
-                         child_env=child_env, child_cwd=child_cwd)
+        tokenizer = load_tokenizer(args.base / "tokenizer.json")
+        if is_motion_batch:
+            batch_motion(encoder, generator, tokenizer, args, child_env, child_cwd, stage_embeddings, motion_streams)
+        else:
+            batch_embeddings(encoder, args.weights, tokenizer, args.prompt_jsonl, args.output, args.batch_timeout,
+                             child_env=child_env, child_cwd=child_cwd)
         return
     ids = prompt_tokens(args.base / "tokenizer.json", args.prompt_file.read_bytes().decode("utf8"))
     with TemporaryDirectory(dir=args.output.parent) as work:
@@ -182,14 +223,7 @@ def main():
         motion_dir = candidate.parent / "motion"
         subprocess.run([generator, str(args.motion.resolve()), "--embedding", str(candidate),
                         str(args.frames), str(args.steps), str(args.seed), str(motion_dir)], check=True, env=child_env, cwd=child_cwd)
-        streams = [motion_dir / name for name in ("root_positions.f32", "local_rotations_xyzw.f32")]
-        if streams[0].stat().st_size != args.frames * 3 * 4:
-            raise ValueError("incomplete root positions from motion sampler")
-        rotations = streams[1].stat().st_size
-        if rotations not in (args.frames * joints * 4 * 4 for joints in (22, 30, 34)):
-            raise ValueError("unexpected frame or joint count in local rotations")
-        if not all(finite_stream(stream) for stream in streams):
-            raise ValueError("non-finite value in motion output")
+        streams = motion_streams(motion_dir, args.frames)
         publish_outputs(streams, args.output)
 
 

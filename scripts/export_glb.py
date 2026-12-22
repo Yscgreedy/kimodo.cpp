@@ -79,7 +79,7 @@ def create_bone_mesh(global_pos, parents):
 
     return vertices, joints, weights, indices
 
-def convert_motion_to_glb(motion_dir: Path, output_file: Path, skeleton_key="soma30", fps=30.0):
+def convert_motion_to_glb(motion_dir: Path, output_file: Path, skeleton_key="soma30", fps=30.0, *, quiet=False):
     root_pos_file = motion_dir / "root_positions.f32"
     rot_file = motion_dir / "local_rotations_xyzw.f32"
 
@@ -282,7 +282,8 @@ def convert_motion_to_glb(motion_dir: Path, output_file: Path, skeleton_key="som
 
     output_file.parent.mkdir(parents=True, exist_ok=True)
     output_file.write_bytes(glb)
-    print(f"Successfully exported Skinned GLB ({num_frames} frames, {num_joints} joints) to {output_file}")
+    if not quiet:
+        print(f"Successfully exported Skinned GLB ({num_frames} frames, {num_joints} joints) to {output_file}")
 
 def main():
     parser = argparse.ArgumentParser(description="Export Kimodo motion to UE-compliant Skinned GLB")

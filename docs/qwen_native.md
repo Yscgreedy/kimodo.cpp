@@ -94,8 +94,44 @@ The launcher runs the tokenizer and encoder once and writes `0001.f32`,
 worker's exit status and all frame lengths and values before publishing. The
 worker deadline is 900 seconds by default; set `--batch-timeout` in seconds
 for longer batches. A failed or timed-out worker publishes no output. This
-mode makes embeddings only; sample each with `kmd-generate --embedding`.
-The existing single-prompt and motion invocation syntax do not change.
+mode makes embeddings only. The existing single-prompt syntax does not change.
+
+### Generate an ordered batch of clips
+
+Use the same JSONL input, but supply the motion GGUF instead of
+`--embedding-only`:
+
+```sh
+python scripts/qwen_motion.py --base /models/qwen --weights /models/qwen-kimodo.gguf \
+  --bin-dir build/release --prompt-jsonl motions.jsonl --motion /models/soma-rp-v1.2.gguf \
+  --frames 45 --steps 12 --seed 42 --output clips --glb
+```
+
+The command first tokenizes and encodes all prompts using one Qwen process.
+It waits for that process to exit before starting the motion process, which
+reuses the loaded motion model while generating one clip at a time.
+Both phases are native; the Python launcher handles tokenization and files.
+It does not hold both model bundles in a process or run the phases concurrently.
+Each clip uses the exact `--seed` given, not an incremented seed.
+
+Results are `0001/root_positions.f32` and `0001/local_rotations_xyzw.f32`,
+then `0002/…` in input order. Optional `--glb` adds a 30 fps skinned **SOMA30
+proxy**, not a retargeted character. Omit it for other skeletons. On success
+the final `manifest.json` lists the clip directories and parameters; wait for
+success and that manifest before consuming any clips. The seed is recorded
+as a decimal string to preserve all 64 bits. Both workers' outputs
+and the optional export are checked/staged before publication. The destination
+must not already exist; the selected filesystem needs to support local hard
+links. File publication is not a single atomic rename, so an externally
+interrupted publication can leave an incomplete directory without a manifest.
+
+Motion batches allow 2–300 frames/1–100 steps per clip, at most 64 clips and
+9,600 total frames; `--batch-threads` is 1–16 (default 4). The `--batch-timeout`
+limit applies separately to each native worker, not to export. Batch motion defaults to CPU
+even if the shell's `KIMODO_BACKEND` is set. Use `--backend vulkan` only with a
+compiled, compatible Vulkan backend. Both workers fail instead of falling back
+to CPU when explicit Vulkan is unavailable. The existing single-prompt and
+embeddings-only modes keep their prior backend behavior.
 
 To integrate a local interactive client, launch `kmd-qwen-encode-ids
 BUNDLE.gguf --stdio` as a subprocess. There is no network listener.
