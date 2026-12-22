@@ -30,7 +30,7 @@ python scripts/qwen_motion.py --base models/qwen --weights models/qwen-kimodo.gg
   --frames 90 --steps 50 --seed 42 --output generated/walk
 ```
 
-`generated/walk/` contains the two existing native motion streams: `root_positions.f32` and `local_rotations_xyzw.f32`. On Windows pass the directory that **contains the built .exe files** to `--bin-dir`. Use a new output path on a disk supporting hard links (e.g. NTFS or ext4).
+`generated/walk/` contains the two existing native motion streams: `root_positions.f32` and `local_rotations_xyzw.f32`. On Windows pass the directory that **contains the built .exe files** to `--bin-dir`. For a standard CMake build, the launcher also makes the sibling `bin/` DLLs visible only to those child processes. Use a new output path on a disk supporting hard links (e.g. NTFS or ext4).
 
 For reuse with other seeds or the C/C++ API, replace `--motion motion-soma-rp-v1.2.gguf` with `--embedding-only` and choose e.g. `--output generated/walk.f32`. This writes 4096 little-endian F32 values (16,384 bytes). Replay with `kmd-generate motion-soma-rp-v1.2.gguf --embedding generated/walk.f32 90 50 42 generated/another-run`.
 

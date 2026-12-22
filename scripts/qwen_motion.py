@@ -32,6 +32,17 @@ def finite_stream(path):
     return True
 
 
+def windows_runtime_env(bin_dir):
+    if os.name != "nt" or bin_dir is None:
+        return None
+    env = os.environ.copy()
+    runtime_dir = bin_dir.resolve() / "bin"
+    # The standard CMake build places GGML DLLs in this child directory.
+    if runtime_dir.is_dir():
+        env["PATH"] = os.pathsep.join(filter(None, (str(runtime_dir), env.get("PATH", ""))))
+    return env
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--base", required=True, type=Path, help="directory with the pinned tokenizer.json")
@@ -52,16 +63,23 @@ def main():
         ap.error(f"output exists: {args.output}")
 
     def executable(name):
-        if not args.bin_dir:
+        if args.bin_dir is None:
             return name
         filename = name + (".exe" if os.name == "nt" else "")
-        return str((args.bin_dir / filename).resolve())
+        path = (args.bin_dir.resolve() / filename)
+        if not path.is_file():
+            ap.error(f"--bin-dir does not contain {filename}: {path.parent}")
+        return str(path)
 
+    encoder = executable("kmd-qwen-encode-ids")
+    generator = None if args.embedding_only else executable("kmd-generate")
+    child_env = windows_runtime_env(args.bin_dir)
+    child_cwd = args.bin_dir.resolve() if child_env is not None else None
     ids = prompt_tokens(args.base / "tokenizer.json", args.prompt_file.read_bytes().decode("utf8"))
     with TemporaryDirectory(dir=args.output.parent) as work:
-        candidate = Path(work) / "embedding.f32"
-        subprocess.run([executable("kmd-qwen-encode-ids"), str(args.weights),
-                        ",".join(map(str, ids)), str(candidate)], check=True)
+        candidate = Path(work).resolve() / "embedding.f32"
+        subprocess.run([encoder, str(args.weights.resolve()),
+                        ",".join(map(str, ids)), str(candidate)], check=True, env=child_env, cwd=child_cwd)
         if candidate.stat().st_size != 4096 * 4:
             raise ValueError("encoder did not produce exactly 4096 F32 values")
         if not all(map(math.isfinite, struct.unpack("<4096f", candidate.read_bytes()))):
@@ -69,9 +87,9 @@ def main():
         if args.embedding_only:
             os.link(candidate, args.output)
             return
-        motion_dir = Path(work) / "motion"
-        subprocess.run([executable("kmd-generate"), str(args.motion), "--embedding", str(candidate),
-                        str(args.frames), str(args.steps), str(args.seed), str(motion_dir)], check=True)
+        motion_dir = candidate.parent / "motion"
+        subprocess.run([generator, str(args.motion.resolve()), "--embedding", str(candidate),
+                        str(args.frames), str(args.steps), str(args.seed), str(motion_dir)], check=True, env=child_env, cwd=child_cwd)
         streams = [motion_dir / name for name in ("root_positions.f32", "local_rotations_xyzw.f32")]
         if streams[0].stat().st_size != args.frames * 3 * 4:
             raise ValueError("incomplete root positions from motion sampler")

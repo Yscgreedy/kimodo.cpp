@@ -27,6 +27,27 @@ class QwenAdapter(unittest.TestCase):
                                "--prompt-file", str(self.prompt), "--output", str(self.output), *options],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
+    def test_windows_runtime_env_precedes_global_path_for_children_only(self):
+        root = self.dir
+        runtime_dir = root / "bin"
+        before = os.environ.get("PATH", "")
+        with patch.object(os, "name", "nt"):
+            no_bin = qwen.windows_runtime_env(root)
+            runtime_dir.mkdir()
+            env = qwen.windows_runtime_env(root)
+        self.assertEqual(no_bin.get("PATH", ""), before)
+        self.assertEqual(env["PATH"].split(os.pathsep)[0], str(runtime_dir.resolve()))
+        self.assertEqual(os.environ.get("PATH", ""), before)
+        with patch.object(os, "name", "posix"):
+            self.assertIsNone(qwen.windows_runtime_env(root))
+
+    def test_missing_executable_dir_does_not_search_path(self):
+        result = self.run_cli(self.dir, "--weights", "unused.gguf", "--embedding-only",
+                              "--bin-dir", str(self.dir))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--bin-dir does not contain", result.stderr)
+        self.assertFalse(self.output.exists())
+
     def test_foreign_tokenizer(self):
         (self.dir / "tokenizer.json").write_text("{}")
         result = self.run_cli(self.dir, "--weights", "unused.gguf", "--embedding-only")
@@ -44,7 +65,7 @@ class QwenAdapter(unittest.TestCase):
         for payload in (b"", struct.pack("<f", float("nan")) * 4096):
             with self.subTest(size=len(payload)):
                 with patch.object(qwen, "prompt_tokens", return_value=[32]), patch.object(
-                        qwen.subprocess, "run", side_effect=lambda args, check: Path(args[-1]).write_bytes(payload)):
+                        qwen.subprocess, "run", side_effect=lambda args, check, env, cwd: Path(args[-1]).write_bytes(payload)):
                     with patch.object(sys, "argv", ["encode", "--base", str(self.dir), "--weights", "x", "--embedding-only",
                                                     "--prompt-file", str(self.prompt), "--output", str(self.output)]):
                         with self.assertRaises(ValueError):
@@ -52,7 +73,7 @@ class QwenAdapter(unittest.TestCase):
                 self.assertFalse(self.output.exists())
 
     def run_motion(self, joints=30, root_value=0.):
-        def invoke(args, check):
+        def invoke(args, check, env, cwd):
             out = Path(args[-1])
             if args[0] == "kmd-qwen-encode-ids":
                 out.write_bytes(bytes(4096 * 4))
