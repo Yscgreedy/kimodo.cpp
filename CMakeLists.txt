@@ -114,6 +114,8 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
   if(Python3_Interpreter_FOUND)
     add_test(NAME kimodo-converter-test
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/converter_test.py")
+    add_test(NAME kimodo-bvh-export-test
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/bvh_export_test.py")
     add_test(NAME kimodo-quantization-metrics-test
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/quantization_metrics_test.py")
   endif()
