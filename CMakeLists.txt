@@ -257,6 +257,11 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
     target_link_libraries(kimodo-fixture-sampler-parity PRIVATE kimodo)
     add_test(NAME kimodo-fixture-sampler-parity
       COMMAND kimodo-fixture-sampler-parity "${KIMODO_ROOT_PARITY_FIXTURE}")
+    if(Python3_Interpreter_FOUND)
+      add_test(NAME kimodo-fixture-sampler-input-test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixture_sampler_input_test.py"
+          "$<TARGET_FILE:kimodo-fixture-sampler-parity>")
+    endif()
     add_executable(kimodo-ggml-weights-test tests/ggml_weights_test.cpp)
     target_sources(kimodo-ggml-weights-test PRIVATE src/gguf.cpp src/ggml_weights.cpp)
     target_include_directories(kimodo-ggml-weights-test PRIVATE src)
