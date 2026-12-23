@@ -11,10 +11,18 @@
 namespace {
 std::vector<float> read_f32(const std::string &path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in || in.tellg() < 0 || static_cast<std::size_t>(in.tellg()) % sizeof(float)) throw std::runtime_error("invalid fixture: " + path);
-    std::vector<float> values(static_cast<std::size_t>(in.tellg())/sizeof(float));
-    in.seekg(0); in.read(reinterpret_cast<char *>(values.data()), static_cast<std::streamsize>(values.size()*sizeof(float)));
-    if (!in) throw std::runtime_error("short fixture: " + path); return values;
+    const auto bytes = in.tellg();
+    if (bytes <= 0 || static_cast<std::size_t>(bytes) % sizeof(float) != 0) {
+        throw std::runtime_error("empty or invalid fixture: " + path);
+    }
+    std::vector<float> values(static_cast<std::size_t>(bytes) / sizeof(float));
+    in.seekg(0);
+    in.read(reinterpret_cast<char *>(values.data()), static_cast<std::streamsize>(bytes));
+    if (!in) throw std::runtime_error("short fixture: " + path);
+    if (!std::ranges::all_of(values, [](float value) { return std::isfinite(value); })) {
+        throw std::runtime_error("non-finite fixture value: " + path);
+    }
+    return values;
 }
 }
 
@@ -30,7 +38,12 @@ int main(int argc, char **argv) try {
         for(size_t d=0;d<5;++d) predicted[out+d]=root[(2*frames+t)*5+d] + 2.f*(root[(0*frames+t)*5+d]-root[(2*frames+t)*5+d]) + 2.f*(root[(1*frames+t)*5+d]-root[(2*frames+t)*5+d]);
         for(size_t d=0;d<268;++d) predicted[out+5+d]=body[(2*frames+t)*268+d] + 2.f*(body[(0*frames+t)*268+d]-body[(2*frames+t)*268+d]) + 2.f*(body[(1*frames+t)*268+d]-body[(2*frames+t)*268+d]);
     }
-    float max_abs=0.f; for(size_t i=0;i<predicted.size();++i) max_abs=std::max(max_abs,std::abs(predicted[i]-expected[i]));
+    float max_abs = 0.f;
+    for (std::size_t i = 0; i < predicted.size(); ++i) {
+        const float error = std::abs(predicted[i] - expected[i]);
+        if (!std::isfinite(error)) throw std::runtime_error("non-finite CFG prediction error");
+        max_abs = std::max(max_abs, error);
+    }
     std::printf("one-step CFG/DDIM fixture max_abs=%g\n",max_abs);
     return max_abs < 2.e-4f ? 0 : 1;
 } catch(const std::exception &e) { std::fprintf(stderr,"fixture sampler parity error: %s\n",e.what()); return 1; }

@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 import struct
 from pathlib import Path
 
@@ -79,7 +80,16 @@ def create_bone_mesh(global_pos, parents):
 
     return vertices, joints, weights, indices
 
-def convert_motion_to_glb(motion_dir: Path, output_file: Path, skeleton_key="soma30", fps=30.0):
+def check_joint_rotations(data, joints, first_rotation=0):
+    """Check native XYZW rotations without changing their sign or magnitude."""
+    for index, (x, y, z, w) in enumerate(struct.iter_unpack("<4f", data), first_rotation):
+        norm_squared = x*x + y*y + z*z + w*w
+        if not abs(norm_squared - 1.0) <= 0.002:
+            frame, joint = divmod(index, joints)
+            raise ValueError(f"non-unit rotation at frame {frame} joint {joint}")
+
+
+def convert_motion_to_glb(motion_dir: Path, output_file: Path, skeleton_key="soma30", fps=30.0, *, quiet=False):
     root_pos_file = motion_dir / "root_positions.f32"
     rot_file = motion_dir / "local_rotations_xyzw.f32"
 
@@ -98,9 +108,16 @@ def convert_motion_to_glb(motion_dir: Path, output_file: Path, skeleton_key="som
     offsets = skel["offsets"]
     num_joints = len(names)
 
+    if not num_frames or len(pos_bytes) != num_frames * 12 or len(rot_bytes) != num_frames * num_joints * 16:
+        raise ValueError(f"incomplete motion streams for {skeleton_key}")
+    if not (math.isfinite(fps) and fps > 0):
+        raise ValueError("fps must be positive and finite")
+    roots = struct.unpack(f"<{num_frames * 3}f", pos_bytes)
+    if not all(map(math.isfinite, roots)):
+        raise ValueError("non-finite root position")
+    check_joint_rotations(rot_bytes, num_joints)
+    rotations = struct.unpack(f"<{num_frames * num_joints * 4}f", rot_bytes)
     times = [i / fps for i in range(num_frames)]
-    roots = struct.unpack(f"{num_frames * 3}f", pos_bytes)
-    rotations = struct.unpack(f"{num_frames * num_joints * 4}f", rot_bytes)
 
     global_rest = compute_global_rest_positions(parents, offsets)
     mesh_verts, mesh_joints, mesh_weights, mesh_indices = create_bone_mesh(global_rest, parents)
@@ -144,7 +161,15 @@ def convert_motion_to_glb(motion_dir: Path, output_file: Path, skeleton_key="som
     ibm_bytes = struct.pack(f"<{len(inv_bind_matrices)}f", *inv_bind_matrices)
 
     # Pack Animation data
-    time_bytes = struct.pack(f"<{len(times)}f", *times)
+    try:
+        time_bytes = struct.pack(f"<{len(times)}f", *times)
+    except OverflowError as exc:
+        raise ValueError("sample times exceed float32 range") from exc
+    previous = -1.0
+    for (sample_time,) in struct.iter_unpack("<f", time_bytes):
+        if not math.isfinite(sample_time) or sample_time <= previous:
+            raise ValueError("sample times must be finite and strictly increasing in float32")
+        previous = sample_time
     root_anim_bytes = struct.pack(f"<{len(roots)}f", *roots)
 
     # Add buffer views
@@ -282,7 +307,8 @@ def convert_motion_to_glb(motion_dir: Path, output_file: Path, skeleton_key="som
 
     output_file.parent.mkdir(parents=True, exist_ok=True)
     output_file.write_bytes(glb)
-    print(f"Successfully exported Skinned GLB ({num_frames} frames, {num_joints} joints) to {output_file}")
+    if not quiet:
+        print(f"Successfully exported Skinned GLB ({num_frames} frames, {num_joints} joints) to {output_file}")
 
 def main():
     parser = argparse.ArgumentParser(description="Export Kimodo motion to UE-compliant Skinned GLB")

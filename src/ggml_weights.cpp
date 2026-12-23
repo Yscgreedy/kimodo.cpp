@@ -71,22 +71,18 @@ std::expected<std::unique_ptr<ggml_motion_weights>, std::string> ggml_motion_wei
     gguf_init_params params{true, &result->context_};
     result->gguf_ = gguf_init_from_file(std::string(path).c_str(), params);
     if (!result->gguf_ || !result->context_) return std::unexpected("GGML could not load checked motion GGUF");
-    // Vulkan is the normal inference path.  Keep the CPU backend as a
-    // portability fallback, including for CI systems without a Vulkan ICD.
+    // Keep legacy Vulkan-first fallback unless the caller explicitly requires Vulkan.
+    const char *selected_backend = std::getenv("KIMODO_BACKEND");
+    const std::string_view backend_choice = selected_backend ? selected_backend : "";
 #if defined(KIMODO_HAVE_GGML_VULKAN)
-    // Retain a deterministic CPU escape hatch for parity triage.  It is not
-    // a performance mode; a captured fixture can establish whether a drift
-    // belongs to the GGML graph or specifically to Vulkan.
-    const bool force_cpu = [] {
-        const char *value = std::getenv("KIMODO_BACKEND");
-        return value && std::string_view(value) == "cpu";
-    }();
-    if (!force_cpu) {
+    if (backend_choice != "cpu") {
         configure_vulkan_f32_parity();
         if (ggml_backend_vk_get_device_count() > 0) result->backend_ = ggml_backend_vk_init(0);
     }
 #endif
     if (!result->backend_) {
+        if (backend_choice == "vulkan-strict")
+            return std::unexpected("requested Vulkan motion backend unavailable");
         result->backend_ = ggml_backend_cpu_init();
         if (!result->backend_) return std::unexpected("GGML CPU backend initialization failed");
         ggml_backend_cpu_set_n_threads(result->backend_, cpu_thread_count());
